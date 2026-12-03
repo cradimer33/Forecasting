@@ -1,2 +1,0 @@
-"""WizKid forecasting service."""
-

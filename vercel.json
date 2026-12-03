@@ -1,14 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "app/main.py": {
-      "maxDuration": 60,
-      "excludeFiles": "{tests/**,**/__pycache__/**,**/*.pyc}"
+    "api/forecast.py": {
+      "maxDuration": 60
     }
   },
   "crons": [
     {
-      "path": "/forecast/cron",
+      "path": "/api/forecast",
       "schedule": "0 1 * * *"
     }
   ]
