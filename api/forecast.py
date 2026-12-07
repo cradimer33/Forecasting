@@ -161,7 +161,7 @@ def run():
 
     valid = {r["session_id"] for r in rows(
         "game_score_validation", select="session_id",
-        validation_status="eq.VALID", order="session_id"
+        validation_status="eq.MATCHED", order="session_id"
     )}
 
     for session in sessions:
