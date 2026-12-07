@@ -3,6 +3,7 @@ import json
 import hmac
 import math
 import warnings
+from uuid import UUID
 
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler
@@ -126,7 +127,9 @@ def predict(scores, maximum):
 # FORECASTING JOB
 # ==========================================
 
-def run():
+def run(player_id=None):
+
+    scope = {"player_id": "eq." + player_id} if player_id else {}
 
     minimum = max(
         5,
@@ -156,12 +159,13 @@ def run():
             "started_at,ended_at"
         ),
         status="eq.completed",
+        **scope,
         order="ended_at.asc,session_id.asc"
     )
 
     valid = {r["session_id"] for r in rows(
         "game_score_validation", select="session_id",
-        validation_status="eq.MATCHED", order="session_id"
+        validation_status="eq.MATCHED", order="session_id", **scope
     )}
 
     for session in sessions:
@@ -189,7 +193,7 @@ def run():
             "source_session_id,actual_session_id,"
             "generated_at,model_version"
         ),
-        order="forecast_id"
+        order="forecast_id", **scope
     )
 
     keys = {
@@ -325,6 +329,37 @@ def run():
 # ==========================================
 
 class handler(BaseHTTPRequestHandler):
+
+    def do_POST(self):
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            return self.reply(401, {"error": "Unauthorized"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 1024:
+                return self.reply(400, {"error": "Invalid request size"})
+            body = json.loads(self.rfile.read(length))
+            player = str(UUID(body["player_id"]))
+        except (ValueError, TypeError, KeyError):
+            return self.reply(400, {"error": "Invalid learner ID"})
+        try:
+            auth = requests.get(
+                os.environ["SUPABASE_URL"].rstrip("/") + "/auth/v1/user",
+                headers={"apikey": os.environ["SUPABASE_SERVICE_ROLE_KEY"],
+                         "Authorization": authorization}, timeout=10)
+            if auth.status_code in (400, 401, 403):
+                return self.reply(401, {"error": "Unauthorized"})
+            auth.raise_for_status()
+            owner = str(UUID(auth.json()["id"]))
+            profiles = request("GET", "learner_profiles", {
+                "select": "player_id", "player_id": "eq." + player,
+                "owner_id": "eq." + owner, "limit": 1})
+            if not profiles:
+                return self.reply(403, {"error": "Learner not owned by caller"})
+            self.reply(200, run(player))
+        except Exception as error:
+            print("Scoped forecast failed:", type(error).__name__, flush=True)
+            self.reply(500, {"error": "Forecast job failed"})
 
     def do_GET(self):
 
