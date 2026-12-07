@@ -12,16 +12,10 @@ import requests
 from statsmodels.tsa.arima.model import ARIMA
 
 
-MODEL = "arima-1-0-0-v1"
-
-ACTIVE = {
-    "counting",
-    "shapes",
-    "colors",
-    "alphabet",
-    "matching",
-    "memory"
-}
+MODEL = "arima-1-0-0-v2"
+LATEST = "baseline-latest-v1"
+CONSTANT = "baseline-constant-v1"
+ACTIVE = {"shapes", "colors", "alphabet", "directions"}
 
 
 # ==========================================
@@ -135,8 +129,8 @@ def predict(scores, maximum):
 def run():
 
     minimum = max(
-        10,
-        int(os.getenv("MIN_TRAINING_SESSIONS", "20"))
+        5,
+        int(os.getenv("MIN_TRAINING_SESSIONS", "5"))
     )
 
     levels = {
@@ -161,9 +155,14 @@ def run():
             "actual_score,max_score,"
             "started_at,ended_at"
         ),
-        status="in.(completed,failed)",
+        status="eq.completed",
         order="ended_at.asc,session_id.asc"
     )
+
+    valid = {r["session_id"] for r in rows(
+        "game_score_validation", select="session_id",
+        validation_status="eq.VALID", order="session_id"
+    )}
 
     for session in sessions:
 
@@ -171,6 +170,7 @@ def run():
 
         if (
             level
+            and session["session_id"] in valid
             and session["max_score"] == level["fixed_max_score"]
             and 0 <= session["actual_score"] <= session["max_score"]
         ):
@@ -215,7 +215,7 @@ def run():
 
         if (
             forecast["actual_session_id"]
-            or forecast["model_version"] != MODEL
+            or forecast["model_version"] not in {MODEL, LATEST, CONSTANT}
         ):
             continue
 
@@ -260,7 +260,7 @@ def run():
                     "actual_session_id": "is.null"
                 },
                 {
-                    "actual_session_id": eligible[0]["session_id"]
+                    "actual_session_id": min(eligible, key=lambda r: (timestamp(r["started_at"]), timestamp(r["ended_at"]), r["session_id"]))["session_id"]
                 }
             )
 
@@ -272,39 +272,22 @@ def run():
 
     for (player, level), group in groups.items():
 
-        if len(group) < minimum:
-
-            waiting += 1
-            continue
-
         latest = group[-1]
-
-        forecast_key = (
-            player,
-            level,
-            latest["session_id"],
-            MODEL
-        )
-
-        if forecast_key in keys:
+        scores = [session["actual_score"] for session in group[-100:]]
+        if any((player, level, latest["session_id"], m) in keys
+               for m in (MODEL, LATEST, CONSTANT)):
             continue
-
-        scores = [
-            session["actual_score"]
-            for session in group[-100:]
-        ]
-
-        try:
-
-            value = predict(
-                scores,
-                levels[level]["fixed_max_score"]
-            )
-
-        except (ValueError, ArithmeticError, RuntimeError):
-
-            failed += 1
-            continue
+        if len(scores) < minimum:
+            waiting += 1
+            value, version = float(scores[-1]), LATEST
+        elif len(set(scores)) == 1:
+            value, version = float(scores[-1]), CONSTANT
+        else:
+            try:
+                value, version = predict(scores, levels[level]["fixed_max_score"]), MODEL
+            except Exception:
+                failed += 1
+                value, version = float(scores[-1]), LATEST
 
         request(
             "POST",
@@ -320,7 +303,7 @@ def run():
                 "level_id": level,
                 "source_session_id": latest["session_id"],
                 "predicted_score": value,
-                "model_version": MODEL,
+                "model_version": version,
                 "training_count": len(scores)
             },
             "resolution=ignore-duplicates,return=minimal"
@@ -355,22 +338,6 @@ class handler(BaseHTTPRequestHandler):
         matches = bool(secret) and hmac.compare_digest(
             authorization.encode("utf-8"),
             ("Bearer " + secret).encode("utf-8")
-        )
-
-        # Temporary authorization diagnostics.
-        # Never prints the actual secret or token.
-
-        print(
-            "AUTH DEBUG:",
-            json.dumps({
-                "secret_configured": bool(secret),
-                "secret_length": len(secret),
-                "header_received": bool(authorization),
-                "header_length": len(authorization),
-                "bearer_format": authorization.startswith("Bearer "),
-                "token_matches": matches
-            }),
-            flush=True
         )
 
         if not matches:
